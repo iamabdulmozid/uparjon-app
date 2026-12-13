@@ -9,8 +9,21 @@ abstract final class Validators {
   static String? name(String? value) {
     final empty = required(value, field: 'Full name');
     if (empty != null) return empty;
-    return value!.trim().length < 3 ? 'Please enter your full name' : null;
+    final name = value!.trim();
+    if (name.length < 3) return 'Please enter your full name';
+    if (name.length > 100) return 'Use at most 100 characters';
+    return _name.hasMatch(name)
+        ? null
+        : "Start with a letter; use only letters, numbers, spaces, . ' and -";
   }
+
+  /// The server's rule for names (API changes 2026-12-03 §1): a letter
+  /// first, then letters, marks, digits, spaces, `.`, `'` and `-`. Bangla
+  /// and other scripts pass.
+  static final _name = RegExp(
+    r"^[\p{L}\p{M}][\p{L}\p{M}\p{N} .'\-]*$",
+    unicode: true,
+  );
 
   static String? phone(String? value) {
     final empty = required(value, field: 'Phone number');

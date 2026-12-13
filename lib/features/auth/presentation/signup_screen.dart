@@ -15,7 +15,8 @@ import 'widgets/auth_scaffold.dart';
 
 /// Registration screen (Figma: "Sign Up").
 ///
-/// Submitting sends an OTP; the account is created once it is verified.
+/// Submitting creates the account and signs the user in; the server texts a
+/// code to the phone, which the next screen asks for. Earning waits for it.
 class SignupScreen extends ConsumerStatefulWidget {
   const SignupScreen({super.key});
 
@@ -51,17 +52,20 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
     FocusScope.of(context).unfocus();
 
     // The API returns a session on success, so registration signs the user
-    // straight in — there is no separate verification step.
+    // straight in, then the phone is confirmed with the code it was sent.
+    final phone = _phone.text.trim();
     final ok = await ref
         .read(authControllerProvider.notifier)
         .register(
           fullName: _name.text.trim(),
-          mobile: _phone.text.trim(),
+          mobile: phone,
           email: _email.text.trim(),
           password: _password.text,
         );
     if (!mounted) return;
-    if (ok) context.goNamed(Routes.home);
+    if (ok) {
+      context.goNamed(Routes.verifyPhone, queryParameters: {'contact': phone});
+    }
   }
 
   @override

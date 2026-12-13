@@ -12,10 +12,11 @@ import 'video_playback.dart';
 /// the watched duration, so the flow stays honest — and by widget tests,
 /// which cannot drive a platform player.
 class TimedPlayback implements VideoPlayback {
-  TimedPlayback(this.length, {this.surface});
+  TimedPlayback(Duration length, {this.surface}) : _length = length;
 
   /// How long the "video" runs.
-  final Duration length;
+  Duration get length => _length;
+  Duration _length;
 
   /// What to draw in place of frames.
   final Widget? surface;
@@ -59,6 +60,14 @@ class TimedPlayback implements VideoPlayback {
         _state.value = _state.value.copyWith(position: next);
       }
     });
+  }
+
+  /// Runs the clock for at least [minimum] — a still shown for as long as
+  /// the server wants the view to last. Ignored once the clock has run out.
+  void extendTo(Duration minimum) {
+    if (_disposed || minimum <= _length || _state.value.completed) return;
+    _length = minimum;
+    _state.value = _state.value.copyWith(duration: minimum);
   }
 
   @override

@@ -5,6 +5,7 @@ import '../core/error/failure.dart';
 import '../core/services/snackbar_service.dart';
 import '../features/auth/presentation/auth_controller.dart';
 import '../features/auth/presentation/password_reset_controller.dart';
+import '../features/auth/presentation/phone_verification.dart';
 import 'router/app_router.dart';
 import 'theme/app_theme.dart';
 
@@ -17,6 +18,7 @@ class UparjonApp extends ConsumerWidget {
     // that happens to watch the same provider.
     ref.listen(authControllerProvider, _showFailure);
     ref.listen(passwordResetControllerProvider, _showFailure);
+    ref.listen(phoneVerificationControllerProvider, _showFailure);
 
     final router = ref.watch(appRouterProvider);
 

@@ -14,6 +14,7 @@ import '../../../core/utils/formatters.dart';
 import '../data/earn_models.dart';
 import 'earn_providers.dart';
 import 'earn_task_kind.dart';
+import 'reward_status.dart';
 import 'widgets/earn_stat_card.dart';
 import 'widgets/opportunity_tile.dart';
 
@@ -151,11 +152,7 @@ class EarnScreen extends ConsumerWidget {
                               title: item.campaignName.isEmpty
                                   ? 'Reward'
                                   : item.campaignName,
-                              subtitle: item.isPending
-                                  ? 'Under review'
-                                  : item.isRejected
-                                  ? 'Not approved after review'
-                                  : 'Reward added to your wallet',
+                              subtitle: rewardStatusLine(item),
                               amount:
                                   Formatters.rewardOrNull(item.rewardAmount) ??
                                   '',

@@ -18,7 +18,9 @@ import '../../../core/utils/formatters.dart';
 import '../../../core/utils/ids.dart';
 import '../data/earn_models.dart';
 import '../data/earn_repository.dart';
+import '../../auth/presentation/phone_verification.dart';
 import 'earn_providers.dart';
+import 'onboarding_redirect.dart';
 import 'widgets/answer_input.dart';
 import 'widgets/earn_popup.dart';
 import 'widgets/preparing_view.dart';
@@ -55,6 +57,10 @@ class ContentItemScreen extends ConsumerStatefulWidget {
 
 enum _Phase { preparing, watching, recording, question, verifying, result }
 
+/// The shortest view the server accepts, stills included (API changes
+/// 2026-12-04-e §1).
+const int _minViewSeconds = 5;
+
 class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
     with WidgetsBindingObserver {
   ContentDetail? _detail;
@@ -69,6 +75,10 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
   /// The view the server opened for this watch — playback may run once it
   /// is set.
   String? _adViewId;
+
+  /// Completes once the server's `requiredSeconds` have passed since
+  /// `start`; null when the server did not say.
+  Future<void>? _requiredTime;
 
   /// Outcome of the view alone — set for items without questions, or when
   /// the server refused the view outright.
@@ -93,6 +103,17 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
   final Map<String, SurveyAnswer> _answers = {};
   bool _popupHidden = false;
   bool _adopting = false;
+
+  /// Set once the screen has handed the user back to the Uparjon tab.
+  bool _redirected = false;
+
+  /// `ONBOARDING_REQUIRED`: campaign items stay closed until the onboarding
+  /// cards are done.
+  void _redirectForOnboarding() {
+    if (_redirected) return;
+    _redirected = true;
+    returnToEarnTab(context, ref);
+  }
 
   ContentItem get _item => _detail!.item;
   List<SurveyQuestion> get _questions => _detail!.questions;
@@ -142,7 +163,11 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
 
   Future<void> _prepare(ContentItem item) async {
     final url = Uri.tryParse(AppEnv.resolveMediaUrl(item.mediaUrl) ?? '');
-    final length = Duration(seconds: item.durationSeconds ?? 0);
+    // A still may declare 0 seconds, yet the server wants every view to
+    // last at least [_minViewSeconds]; `start` may ask for longer still.
+    final length = Duration(
+      seconds: math.max(item.durationSeconds ?? 0, _minViewSeconds),
+    );
     // Stills and GIFs have no clock of their own, so a timer stands in for
     // the video's — the watch rule is the same.
     final playback = url == null || !url.hasScheme
@@ -209,11 +234,19 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
         idempotencyKey: _startKey ??= Ids.newId(),
       );
       if (!mounted) return;
+      final required = session.requiredSeconds;
       setState(() {
         _starting = false;
         _adViewId = session.adViewId;
+        _requiredTime = required == null
+            ? null
+            : Future<void>.delayed(Duration(seconds: required));
       });
-      unawaited(_playback!.play());
+      final playback = _playback!;
+      if (playback is TimedPlayback && required != null) {
+        playback.extendTo(Duration(seconds: required));
+      }
+      unawaited(playback.play());
     } catch (error) {
       if (mounted) setState(() => _starting = false);
       _fail(error, retry: _retryStart);
@@ -235,6 +268,8 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
   Future<void> _completeView() async {
     _enter(_hasQuestions ? _Phase.recording : _Phase.verifying);
     try {
+      await _untilRequiredTime();
+      if (!mounted) return;
       final view = await _repo.completeAdView(
         itemId: _item.id,
         adViewId: _adViewId!,
@@ -246,6 +281,33 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
     } catch (error) {
       _fail(error, retry: _completeView);
     }
+  }
+
+  /// The server refuses a completion before `requiredSeconds` have passed
+  /// since `start` (`422 WATCH_TIME_TOO_SHORT`), so the call waits out any
+  /// rest — a clip shorter than the server's floor, or rounding.
+  Future<void> _untilRequiredTime() async => _requiredTime;
+
+  /// The view is gone — completed, timed out, replaced by newer views, or
+  /// unknown (`409 AD_VIEW_ENDED`, `404`): the media plays again under a new
+  /// view, keeping any answers given.
+  void _restartView() {
+    unawaited(_repo.forgetPendingAdView(_item.id));
+    setState(() {
+      _adViewId = null;
+      _requiredTime = null;
+      _startKey = null;
+      _completeKey = null;
+      _answersKey = null;
+      _finalState = null;
+      _questionsOpen = false;
+      _index = 0;
+      _result = null;
+      _assessment = null;
+      _failure = null;
+      _retry = null;
+    });
+    _reload();
   }
 
   void _onViewCounted(AdView view) {
@@ -277,7 +339,8 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
     } catch (error) {
       // Refused for good (done already, the view is not usable): there is
       // nothing left to send the answers to later.
-      if (Failure.from(error) is BusinessFailure) {
+      final failure = Failure.from(error);
+      if (failure is BusinessFailure && !failure.retryable) {
         unawaited(_repo.forgetPendingAdView(_item.id));
       }
       _fail(error, retry: _submitAnswers);
@@ -314,10 +377,17 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
 
   void _fail(Object error, {required VoidCallback retry}) {
     if (!mounted) return;
+    if (isOnboardingRequired(error)) {
+      _redirectForOnboarding();
+      return;
+    }
     final failure = Failure.from(error);
-    if (failure is BusinessFailure && failure.retryable) {
+    if (failure is BusinessFailure &&
+        failure.retryable &&
+        failure.code != ApiErrorCodes.idempotencyInProgress) {
       // The server rolled the refused request back; replaying its key would
-      // only replay the refusal.
+      // only replay the refusal. (A request still in progress is the
+      // exception: the same key fetches its outcome.)
       _completeKey = null;
     }
     setState(() {
@@ -378,7 +448,7 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
         total: _questions.length,
         answer: _answers[question.id],
         enabled: _phase == _Phase.question,
-        canContinue: _answers[question.id]?.hasValue ?? false,
+        canContinue: question.isAnswered(_answers[question.id]),
         onChanged: (answer) => setState(() => _answers[question.id] = answer),
         onBack: _back,
         onNext: _next,
@@ -441,6 +511,11 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
             ? 'You have already completed this one.'
             : item.unavailableMessage ?? 'This is not available right now.',
       );
+    } else if (isOnboardingRequired(async.error)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _redirectForOnboarding();
+      });
+      body = null;
     } else if (async.hasError) {
       final failure = Failure.from(async.error!);
       final gone = failure.code == ApiErrorCodes.notFound;
@@ -507,7 +582,49 @@ class _ContentItemScreenState extends ConsumerState<ContentItemScreen>
     );
   }
 
+  /// The refusal was about the view, not the item: once the view has
+  /// started, an unknown view is a gone one too.
+  bool _viewIsGone(Failure failure) =>
+      failure.code == ApiErrorCodes.adViewEnded ||
+      (failure.code == ApiErrorCodes.notFound && _adViewId != null);
+
+  Future<void> _verifyPhone() async {
+    final verified = await openPhoneVerification(context);
+    if (!mounted) return;
+    if (verified) {
+      _retry?.call();
+    } else {
+      context.pop();
+    }
+  }
+
   Widget _failurePopup(BuildContext context, Failure failure) {
+    if (failure.code == ApiErrorCodes.phoneNotVerified) {
+      return EarnPopup(
+        illustration: AppAssets.illustrationAlert,
+        title: 'Verify your phone',
+        message:
+            'Enter the code we sent to your phone to start earning. '
+            'It takes a moment.',
+        actionLabel: 'Verify now',
+        onAction: _verifyPhone,
+        onClose: () => context.pop(),
+      );
+    }
+
+    if (_viewIsGone(failure)) {
+      return EarnPopup(
+        illustration: AppAssets.illustrationNotRewarded,
+        title: 'View ended',
+        message: failure.code == ApiErrorCodes.adViewEnded
+            ? failure.message
+            : 'This view has ended. Watch the ad again to earn.',
+        actionLabel: 'Watch again',
+        onAction: _restartView,
+        onClose: () => context.pop(),
+      );
+    }
+
     if (failure.code == ApiErrorCodes.invalidAnswer) {
       return EarnPopup(
         illustration: AppAssets.illustrationAlert,
@@ -770,6 +887,16 @@ class _AdQuestionBody extends StatelessWidget {
                     color: AppColors.ink,
                   ),
                 ),
+                if (question.pickHint case final hint?) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    hint,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppColors.slate,
+                    ),
+                  ),
+                ],
                 if (question.isCashback) ...[
                   const SizedBox(height: 12),
                   _CashbackNote(question: question),

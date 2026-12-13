@@ -89,11 +89,64 @@ sealed class Failure {
         _alreadyRewarded,
         code: code!,
       ),
-      ApiErrorCodes.duplicateParticipation => BusinessFailure(
-        'You have already completed this one.',
+      ApiErrorCodes.onboardingRequired => BusinessFailure(
+        'Finish your welcome surveys first to unlock more tasks.',
         code: code!,
       ),
+      ApiErrorCodes.duplicateParticipation ||
+      ApiErrorCodes.quizAlreadyCompleted ||
+      ApiErrorCodes.answersAlreadySubmitted => BusinessFailure(
+        _alreadyDone,
+        code: code!,
+      ),
+      ApiErrorCodes.phoneNotVerified => BusinessFailure(
+        'Verify your phone number to start earning.',
+        code: code!,
+      ),
+      // The view stays open on the server; completing it again once enough
+      // real time has passed succeeds.
+      ApiErrorCodes.watchTimeTooShort => BusinessFailure(
+        _watchToTheEnd,
+        code: code!,
+        retryable: true,
+      ),
+      ApiErrorCodes.adViewEnded => BusinessFailure(
+        'This view has ended. Watch the ad again to earn.',
+        code: code!,
+      ),
+      ApiErrorCodes.dailyLimitReached => BusinessFailure(
+        "You've reached today's limit. Come back tomorrow.",
+        code: code!,
+      ),
+      ApiErrorCodes.adNotActive => BusinessFailure(
+        'This ad is no longer available.',
+        code: code!,
+      ),
+      ApiErrorCodes.idempotencyInProgress => BusinessFailure(
+        'Still working on your last request. Please try again in a moment.',
+        code: code!,
+        retryable: true,
+      ),
       ApiErrorCodes.illegalState => _illegalState(error.message, code!),
+      // Every other refusal with a code is a rule the server explains in its
+      // message (API changes 2026-11-29: "branch on errorCode, show
+      // message"). A 403 among them is about the account or the item, never
+      // the session, so it must not read as a sign-in problem.
+      _ when code != null && _isBusinessRefusal(error.statusCode, code) =>
+        BusinessFailure(
+          serverMessage ?? 'This action is not available right now.',
+          code: code,
+          retryable:
+              error.statusCode == 429 &&
+              code != ApiErrorCodes.dailyLimitReached,
+        ),
+      // Rate limited without a code (300 calls a minute per user,
+      // 2026-11-29 §19): the same request works after `Retry-After`.
+      _ when error.statusCode == 429 => BusinessFailure(
+        'Too many requests. Please wait a minute and try again.',
+        code: code ?? 'TOO_MANY_REQUESTS',
+        retryable: true,
+      ),
       _ => switch (error.kind) {
         AppExceptionKind.network => const NetworkFailure(),
         AppExceptionKind.timeout => const NetworkFailure(
@@ -126,6 +179,25 @@ sealed class Failure {
   /// matched here but never shown.
   static const _alreadyRewarded =
       'You have already been rewarded for this one.';
+  static const _alreadyDone = 'You have already completed this one.';
+  static const _watchToTheEnd =
+      'Please watch the whole video to earn this reward.';
+
+  /// Codes a `401`/`403` uses for the session itself.
+  static const _sessionCodes = {
+    ApiErrorCodes.unauthorized,
+    ApiErrorCodes.invalidToken,
+    ApiErrorCodes.accessDenied,
+  };
+
+  /// A coded refusal of the request, not of its input or the session:
+  /// `403` (other than a session code), `409`, `422` and `429`. A `400` stays
+  /// a validation problem.
+  static bool _isBusinessRefusal(int? status, String code) => switch (status) {
+    403 => !_sessionCodes.contains(code),
+    409 || 422 || 429 => code != ApiErrorCodes.validationError,
+    _ => false,
+  };
 
   static Failure _illegalState(String? serverText, String code) {
     final text = serverText ?? '';
@@ -133,13 +205,10 @@ sealed class Failure {
     // A view completed too soon stays started on the server (API changes
     // 2026-10-11 §1.2), so the same completion succeeds once enough real
     // time has passed. Matched on the text: the code is shared with rules
-    // that can never succeed.
+    // that can never succeed. Servers since 2026-11-29 send
+    // `422 WATCH_TIME_TOO_SHORT` instead.
     if (text.contains('Insufficient watch duration')) {
-      return BusinessFailure(
-        'Please watch the whole video to earn this reward.',
-        code: code,
-        retryable: true,
-      );
+      return BusinessFailure(_watchToTheEnd, code: code, retryable: true);
     }
 
     final message = switch (text) {

@@ -228,6 +228,111 @@ void main() {
       expect(keys.first, isNot(keys.last));
     });
 
+    testWidgets('the 422 code for an early completion retries the same view', (
+      tester,
+    ) async {
+      final api = adApi(
+        complete: [
+          apiError('WATCH_TIME_TOO_SHORT', status: 422, message: 'Too short'),
+          completed(status: 'REWARDED', earned: 10),
+        ],
+      );
+      await open(tester, api, Routes.contentItem, 'ad-1');
+      await watchToTheEnd(tester);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Congratulation!'), findsOneWidget);
+      expect(api.callCount(_start), 1);
+    });
+
+    // A view that ended (completed, timed out, or replaced by newer ones)
+    // cannot be completed: the ad plays again under a new view.
+    testWidgets('an ended view is watched again under a new one', (
+      tester,
+    ) async {
+      final api = adApi(
+        start: [started(), started()],
+        complete: [
+          apiError(
+            'AD_VIEW_ENDED',
+            status: 409,
+            message:
+                'This ad view has ended (FAILED); start the ad again to '
+                'watch it',
+          ),
+          completed(status: 'REWARDED', earned: 10),
+        ],
+      );
+      await open(tester, api, Routes.contentItem, 'ad-1');
+      await watchToTheEnd(tester);
+
+      expect(find.text('View ended'), findsOneWidget);
+      await tester.tap(find.text('Watch again'));
+      await tester.pumpAndSettle();
+
+      await watchToTheEnd(tester);
+      expect(find.text('Congratulation!'), findsOneWidget);
+      final starts = keysSentTo(api, _start);
+      expect(starts, hasLength(2));
+      expect(starts.first, isNot(starts.last));
+    });
+
+    testWidgets('an unverified phone is verified, then the view starts', (
+      tester,
+    ) async {
+      final api = adApi(
+        start: [
+          apiError(
+            'PHONE_NOT_VERIFIED',
+            status: 403,
+            message: 'Verify your phone number first',
+          ),
+          started(),
+        ],
+      );
+      api.routes.addAll({
+        'GET /mobile/profile': ok({
+          'phone': '01712345624',
+          'phoneVerified': false,
+        }),
+        'POST /auth/resend-otp': ok(null),
+        'POST /auth/verify-otp': ok(null),
+      });
+      await open(tester, api, Routes.contentItem, 'ad-1');
+
+      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Verify your phone'), findsOneWidget);
+      // Not a sign-in problem: the session stays.
+      expect(api.callCount('POST /auth/refresh'), 0);
+      await press(tester, 'Verify now');
+
+      // A fresh code goes to the profile's phone.
+      expect(api.bodyOf('POST /auth/resend-otp'), {
+        'emailOrPhone': '01712345624',
+      });
+      final boxes = find.byType(TextField);
+      for (var i = 0; i < 6; i++) {
+        await tester.enterText(boxes.at(i), '${i + 1}');
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(api.bodyOf('POST /auth/verify-otp'), {
+        'emailOrPhone': '01712345624',
+        'otp': '123456',
+      });
+      // Back on the ad, which now starts.
+      expect(find.byType(ContentItemScreen), findsOneWidget);
+      expect(api.callCount(_start), 2);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('Congratulation!'), findsOneWidget);
+    });
+
     testWidgets('says so when the ad has already paid out', (tester) async {
       final api = adApi(
         complete: [
@@ -296,13 +401,47 @@ void main() {
     testWidgets('an ad without media still runs a clock for its duration', (
       tester,
     ) async {
-      final api = adApi(item: contentItem(mediaUrl: null, mediaType: null));
+      final api = adApi(
+        item: contentItem(mediaUrl: null, mediaType: null, durationSeconds: 8),
+      );
       await open(tester, api, Routes.contentItem, 'ad-1');
 
       expect(find.text('Watch till the end'), findsOneWidget);
-      await watchToTheEnd(tester);
+      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pumpAndSettle();
 
-      expect(api.bodyOf(_complete), {'watchedDurationSeconds': 3});
+      expect(api.bodyOf(_complete), {'watchedDurationSeconds': 8});
+      expect(find.text('Congratulation!'), findsOneWidget);
+    });
+
+    testWidgets('a still runs at least as long as the server requires', (
+      tester,
+    ) async {
+      // Stills may declare 0 seconds; the server wants every view to last
+      // at least 5, or longer when `start` says so (`requiredSeconds`).
+      final api = adApi(
+        item: contentItem(mediaUrl: null, mediaType: null, durationSeconds: 0),
+        start: [
+          ok({
+            'adViewId': 'v-1',
+            'startedAt': '2026-11-11T14:30:00',
+            'requiredSeconds': 6,
+          }),
+        ],
+      );
+      await open(tester, api, Routes.contentItem, 'ad-1');
+
+      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 5));
+      expect(api.callCount(_complete), 0, reason: 'too early');
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(api.bodyOf(_complete), {'watchedDurationSeconds': 6});
       expect(find.text('Congratulation!'), findsOneWidget);
     });
 

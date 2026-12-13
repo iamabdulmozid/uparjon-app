@@ -120,4 +120,86 @@ abstract final class ApiErrorCodes {
   /// Only ever an item's `unavailableCode`: a standalone survey has no free
   /// slot right now.
   static const String surveyFull = 'SURVEY_FULL';
+
+  /// `403`: a new user must finish the onboarding surveys and quiz before
+  /// any other survey, quiz, ad or campaign opens (V4 hand-off). A rule
+  /// about the account's progress, not its session.
+  static const String onboardingRequired = 'ONBOARDING_REQUIRED';
+
+  /// `403`: the phone was never confirmed with the sign-up code, so nothing
+  /// that earns or moves money may run (API changes 2026-11-30 §1). Reading
+  /// still works.
+  static const String phoneNotVerified = 'PHONE_NOT_VERIFIED';
+
+  /// `403`: a high fraud-risk account (2026-11-27 §3–4).
+  static const String accountUnderReview = 'ACCOUNT_UNDER_REVIEW';
+
+  /// `403`: the user is the campaign's advertiser or in its company
+  /// (2026-11-28 §6).
+  static const String ownCampaign = 'OWN_CAMPAIGN';
+
+  /// `409`: the item belongs to the other arm of an A/B experiment.
+  static const String experimentOtherVariant = 'EXPERIMENT_OTHER_VARIANT';
+
+  // The ad-view flow's refusals (2026-11-29 §3). They used to arrive as
+  // `500 ILLEGAL_STATE`; that is still matched for older servers.
+
+  /// `409`: the view was completed already, or ended (FAILED) — a new view
+  /// must be started to watch the ad again.
+  static const String adViewEnded = 'AD_VIEW_ENDED';
+
+  /// `422`: completed before the server's `requiredSeconds` had passed. The
+  /// view stays open, so completing it again later succeeds.
+  static const String watchTimeTooShort = 'WATCH_TIME_TOO_SHORT';
+
+  /// `429`: 100 completed views today (Bangladesh day).
+  static const String dailyLimitReached = 'DAILY_LIMIT_REACHED';
+
+  /// `409`: the ad was paused, rejected or sent back to review — also after
+  /// the view started (2026-12-04-e §2).
+  static const String adNotActive = 'AD_NOT_ACTIVE';
+  static const String campaignNotActive = 'CAMPAIGN_NOT_ACTIVE';
+  static const String campaignNotRunning = 'CAMPAIGN_NOT_RUNNING';
+  static const String adViewLimitReached = 'AD_VIEW_LIMIT_REACHED';
+
+  /// `409`, on `/ad-views/{id}/answers`.
+  static const String adNotViewed = 'AD_NOT_VIEWED';
+  static const String adViewNotCompleted = 'AD_VIEW_NOT_COMPLETED';
+  static const String quizAttemptsExhausted = 'QUIZ_ATTEMPTS_EXHAUSTED';
+  static const String answersAlreadySubmitted = 'ANSWERS_ALREADY_SUBMITTED';
+  static const String adHasNoQuestions = 'AD_HAS_NO_QUESTIONS';
+
+  // Standalone quizzes and surveys (2026-11-29 §18, §22; 2026-12-04-c §1).
+
+  static const String quizNotActive = 'QUIZ_NOT_ACTIVE';
+  static const String quizAlreadyCompleted = 'QUIZ_ALREADY_COMPLETED';
+  static const String quizNotStarted = 'QUIZ_NOT_STARTED';
+  static const String quizClosed = 'QUIZ_CLOSED';
+  static const String surveyNotStarted = 'SURVEY_NOT_STARTED';
+  static const String surveyClosed = 'SURVEY_CLOSED';
+
+  // Idempotency-Key misuse (2026-11-27 §6).
+
+  /// `409`: the first request with this key is still running.
+  static const String idempotencyInProgress = 'IDEMPOTENCY_IN_PROGRESS';
+
+  /// `422`: the key was used before with a different body.
+  static const String idempotencyKeyReused = 'IDEMPOTENCY_KEY_REUSED';
+
+  /// The refusals after which the item is gone for this user, so its card
+  /// should leave the lists.
+  static const Set<String> itemGone = {
+    adNotActive,
+    campaignNotActive,
+    campaignNotRunning,
+    campaignBudgetExhausted,
+    adViewLimitReached,
+    quizNotActive,
+    quizNotStarted,
+    quizClosed,
+    surveyNotStarted,
+    surveyClosed,
+    surveyFull,
+    notFound,
+  };
 }

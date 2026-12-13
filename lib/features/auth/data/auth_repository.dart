@@ -27,8 +27,10 @@ class AuthRepository {
   /// App version reported to the backend on login.
   static const String _appVersion = '1.0.0';
 
-  /// `POST /auth/register` — the backend returns a session straight away,
-  /// so there is no separate verification step before the user is signed in.
+  /// `POST /auth/register` — the backend returns a session straight away and
+  /// texts a code to [mobile]. Until that code is entered
+  /// ([verifyOtp]) the account can read but not earn or move money
+  /// (`403 PHONE_NOT_VERIFIED`), and the sign-up bonus is not paid.
   Future<AuthSession> register({
     required String fullName,
     required String mobile,
@@ -99,12 +101,32 @@ class AuthRepository {
   Future<void> requestPasswordOtp(String emailOrPhone) =>
       _api.post('/auth/forgot-password', data: {'emailOrPhone': emailOrPhone});
 
-  /// `POST /auth/verify-otp`.
+  /// `POST /auth/verify-otp` — checks a password-reset code, or the sign-up
+  /// code, which also marks the phone verified. Five wrong codes cancel a
+  /// code.
   Future<void> verifyOtp({required String emailOrPhone, required String otp}) =>
       _api.post(
         '/auth/verify-otp',
         data: {'emailOrPhone': emailOrPhone, 'otp': otp},
       );
+
+  /// `POST /auth/resend-otp` — texts a new sign-up code (API changes
+  /// 2026-11-29 §11). The answer is the same for unknown or already verified
+  /// numbers; `429` after 5 codes in an hour.
+  Future<void> resendSignupCode(String emailOrPhone) =>
+      _api.post('/auth/resend-otp', data: {'emailOrPhone': emailOrPhone});
+
+  /// The signed-in user's phone number and whether it is verified, from
+  /// `GET /mobile/profile` — sign-in only returns the name and email.
+  Future<({String? phone, bool verified})> phoneStatus() async {
+    final data = await _api.get('/mobile/profile');
+    final json = data is Map ? data : const {};
+    final phone = (json['phone'] ?? json['mobile'])?.toString();
+    return (
+      phone: phone == null || phone.isEmpty ? null : phone,
+      verified: json['phoneVerified'] as bool? ?? false,
+    );
+  }
 
   /// `POST /auth/reset-password` — [token] is the OTP the user received.
   Future<void> resetPassword({

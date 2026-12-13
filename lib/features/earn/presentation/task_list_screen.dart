@@ -10,6 +10,7 @@ import '../../../core/utils/formatters.dart';
 import '../data/earn_models.dart';
 import 'earn_providers.dart';
 import 'earn_task_kind.dart';
+import 'reward_status.dart';
 import 'widgets/content_item_tile.dart';
 import 'widgets/earn_stat_card.dart';
 import 'widgets/earn_task_card.dart';
@@ -123,7 +124,7 @@ class TaskListScreen extends ConsumerWidget {
                       ? 'Reward'
                       : reward.campaignName,
                   pending: reward.isPending,
-                  rejected: reward.isRejected,
+                  rejected: reward.isRejected || reward.isExpired,
                   message: _completedMessage(kind, reward),
                   icon: kind.icon,
                   color: kind.color,
@@ -140,12 +141,21 @@ class TaskListScreen extends ConsumerWidget {
     final amount = reward.rewardAmount;
     final noun = kind.noun.toLowerCase();
     if (reward.isPending) {
-      return amount == null
+      final held = amount == null
           ? 'Completed! Your reward is under review'
           : 'Completed! ${Formatters.taka(amount)} is under review';
+      // The server's reason (why it is held, or "added when you finish
+      // onboarding") and the day it must be decided by say more.
+      final hasDetail =
+          (reward.statusReason?.trim().isNotEmpty ?? false) ||
+          reward.expiresAt != null;
+      return hasDetail ? '$held. ${rewardStatusLine(reward)}' : held;
     }
     if (reward.isRejected) {
       return 'Completed, but the reward was not approved after review';
+    }
+    if (reward.isExpired) {
+      return 'Completed, but the reward expired before it was reviewed';
     }
     return amount == null
         ? 'Completed this $noun successfully!'

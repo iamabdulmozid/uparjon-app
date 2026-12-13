@@ -147,10 +147,22 @@ void main() {
         'startedAt': '2026-11-11T14:30:00',
       });
       expect(session.adViewId, 'v-1');
-      // Dhaka wall-clock time.
+      // No offset: UTC.
       expect(
-        session.startedAt!.isAtSameMomentAs(DateTime.utc(2026, 11, 11, 8, 30)),
+        session.startedAt!.isAtSameMomentAs(DateTime.utc(2026, 11, 11, 14, 30)),
         isTrue,
+      );
+    });
+
+    test('start says how long the view must last', () {
+      expect(
+        AdViewSession.fromJson({'adViewId': 'v-1', 'requiredSeconds': 8})
+            .requiredSeconds,
+        8,
+      );
+      expect(
+        AdViewSession.fromJson({'adViewId': 'v-1'}).requiredSeconds,
+        isNull,
       );
     });
 
@@ -225,8 +237,8 @@ void main() {
       expect(result.cashback.single.amount, 50);
       expect(
         result.cashback.single.purchaseDeadline,
-        // No offset: Dhaka time, 6 h ahead of UTC.
-        DateTime.utc(2026, 11, 8, 17, 59).toLocal(),
+        // No offset: UTC.
+        DateTime.utc(2026, 11, 8, 23, 59).toLocal(),
       );
     });
   });
@@ -243,12 +255,68 @@ void main() {
       );
     });
 
+    test('a campaign card reads the whole campaign, not its first item', () {
+      final card = CampaignCard.fromJson({
+        'id': 'c',
+        'rewardAmount': 5,
+        'durationSeconds': 30,
+        'itemCount': 3,
+        'totalRewardAmount': 25,
+        'totalDurationSeconds': 120,
+      });
+      expect(card.rewardAmount, 25);
+      expect(card.estimatedSeconds, 120);
+      expect(card.itemCount, 3);
+
+      // Older servers: the first item's figures are all there is.
+      final old = CampaignCard.fromJson({
+        'id': 'c',
+        'rewardAmount': 5,
+        'durationSeconds': 30,
+      });
+      expect(old.rewardAmount, 5);
+      expect(old.estimatedSeconds, 30);
+    });
+
     test('a standalone quiz result reads either reward name', () {
       expect(
         QuizResult.fromJson({'passed': true, 'rewardAmount': 15}).reward,
         15,
       );
       expect(QuizResult.fromJson({'passed': true, 'reward': 12}).reward, 12);
+    });
+  });
+
+  group('RewardHistoryItem', () {
+    test('a held reward says why and until when', () {
+      final reward = RewardHistoryItem.fromJson({
+        'rewardId': 'r-1',
+        'campaignName': 'Daily quiz',
+        'type': 'QUIZ',
+        'rewardAmount': 10,
+        'status': 'PENDING',
+        'statusReason': 'Held for a routine check',
+        'expiresAt': '2026-12-31T18:00:00',
+        'rewardedAt': '2026-12-01T10:00:00',
+      });
+      expect(reward.source, RewardSource.quiz);
+      expect(reward.isPending, isTrue);
+      expect(reward.statusReason, 'Held for a routine check');
+      expect(
+        reward.expiresAt!.isAtSameMomentAs(DateTime.utc(2026, 12, 31, 18)),
+        isTrue,
+      );
+    });
+
+    test('knows onboarding rewards and the EXPIRED state', () {
+      final reward = RewardHistoryItem.fromJson({
+        'rewardId': 'r-2',
+        'type': 'ONBOARDING',
+        'status': 'EXPIRED',
+      });
+      expect(reward.source, RewardSource.onboarding);
+      expect(reward.isExpired, isTrue);
+      expect(reward.isPending || reward.isRejected, isFalse);
     });
   });
 }

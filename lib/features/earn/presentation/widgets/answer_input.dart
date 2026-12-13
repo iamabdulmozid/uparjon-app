@@ -23,6 +23,7 @@ class AnswerInput extends StatelessWidget {
     switch (question.type) {
       case SurveyQuestionType.multipleChoice:
         final selected = answer?.optionIds ?? const <String>[];
+        final max = question.maxPicks;
         return Column(
           children: [
             for (final option in question.options)
@@ -32,9 +33,14 @@ class AnswerInput extends StatelessWidget {
                 selected: selected.contains(option.id),
                 onTap: () {
                   final next = [...selected];
-                  next.contains(option.id)
-                      ? next.remove(option.id)
-                      : next.add(option.id);
+                  if (next.contains(option.id)) {
+                    next.remove(option.id);
+                  } else if (max != null && next.length >= max) {
+                    // At the limit: the server would refuse one more.
+                    return;
+                  } else {
+                    next.add(option.id);
+                  }
                   onChanged(
                     SurveyAnswer(questionId: question.id, optionIds: next),
                   );

@@ -78,10 +78,10 @@ void main() {
       expect(row.type, 'BONUS');
       expect(row.isDebit, isFalse);
       expect(row.isPending, isFalse);
-      // Sent without an offset: Dhaka time.
+      // Sent without an offset: UTC.
       expect(
         row.createdAt!.isAtSameMomentAs(
-          DateTime.parse('2026-09-20T14:26:05.417647+06:00'),
+          DateTime.parse('2026-09-20T14:26:05.417647Z'),
         ),
         isTrue,
       );
@@ -169,6 +169,58 @@ void main() {
 
       expect(insights.highestEarningDay, 'N/A');
       expect(insights.adsCompleted, 0);
+    });
+  });
+
+  group('money the wallet holds back (API changes 2026-11-28 on)', () {
+    test('reads the withdrawable, spend-only, locked and owed parts', () {
+      final overview = WalletOverview.fromJson({
+        'availableBalance': 100,
+        'withdrawableBalance': 70,
+        'nonWithdrawableBalance': 30,
+        'lockedBalance': 50,
+        'owedAmount': 12.5,
+      });
+      expect(overview.withdrawable, 70);
+      expect(overview.nonWithdrawableBalance, 30);
+      expect(overview.lockedBalance, 50);
+      expect(overview.owedAmount, 12.5);
+    });
+
+    test('an older server makes all of it withdrawable', () {
+      final overview = WalletOverview.fromJson({'availableBalance': 40});
+      expect(overview.withdrawable, 40);
+      expect(overview.lockedBalance, 0);
+      expect(overview.owedAmount, 0);
+    });
+
+    test('flow decides the direction when the server sends it', () {
+      WalletTransaction row(Map<String, dynamic> extra) =>
+          WalletTransaction.fromJson({
+            'id': 't',
+            'type': 'CHARGEBACK',
+            'amount': 20,
+            'status': 'COMPLETED',
+            ...extra,
+          });
+      expect(row({'flow': 'OUT'}).isDebit, isTrue);
+      expect(row({'flow': 'IN'}).isDebit, isFalse);
+      expect(row({'flow': 'HELD'}).isDebit, isFalse);
+      // No flow: the sign decides, as before.
+      expect(row({'amount': -20}).isDebit, isTrue);
+    });
+
+    test('labels the new transaction types', () {
+      WalletActivityKind kindOf(String type) => WalletTransaction.fromJson({
+        'id': 't',
+        'type': type,
+        'amount': 1,
+        'status': 'COMPLETED',
+      }).kind;
+      expect(kindOf('INCENTIVE_REVERSAL'), WalletActivityKind.bonusReversal);
+      expect(kindOf('BNPL_REPAYMENT'), WalletActivityKind.bnplRepayment);
+      expect(kindOf('CHARGEBACK'), WalletActivityKind.chargeback);
+      expect(kindOf('RECEIVABLE_RECOVERY'), WalletActivityKind.recovery);
     });
   });
 }

@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../config/app_env.dart';
 import '../error/app_exception.dart';
 import 'interceptors/auth_interceptor.dart';
+import 'interceptors/device_interceptor.dart';
+import 'interceptors/language_interceptor.dart';
 import 'interceptors/logging_interceptor.dart';
 
 /// Riverpod entry point for the shared HTTP client.
@@ -43,6 +45,8 @@ class ApiClient {
   /// tests exercise the same auth/refresh behaviour as production.
   static Dio _configure(Dio dio, Ref ref) {
     dio.interceptors.addAll([
+      LanguageInterceptor(ref),
+      DeviceInterceptor(ref),
       AuthInterceptor(ref, dio),
       if (!AppEnv.isProd) LoggingInterceptor(),
     ]);

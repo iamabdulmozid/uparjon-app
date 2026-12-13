@@ -110,10 +110,15 @@ class EarnRepository {
   /// A plain ad is paid here; an item with questions comes back
   /// `awaitingAnswers` and is paid by [submitAnswers].
   ///
-  /// At least 80% of the item's `durationSeconds` must have been watched,
-  /// and must really have passed since [startAdView]; otherwise
-  /// `500 ILLEGAL_STATE` ("Insufficient watch duration…"). Retry that with a
-  /// fresh [idempotencyKey], or the server would replay the refusal.
+  /// [AdViewSession.requiredSeconds] must have been watched, and must
+  /// really have passed since [startAdView]; otherwise
+  /// `422 WATCH_TIME_TOO_SHORT` (older servers: `500 ILLEGAL_STATE`
+  /// "Insufficient watch duration…"). Retry that with a fresh
+  /// [idempotencyKey], or the server would replay the refusal.
+  ///
+  /// `409 AD_VIEW_ENDED` and `404` mean the view is gone (completed, timed
+  /// out, or replaced by newer views — at most two play at once): start a
+  /// new one. `409 AD_NOT_ACTIVE` means the ad was pulled while it played.
   Future<AdView> completeAdView({
     required String itemId,
     required String adViewId,
@@ -185,7 +190,8 @@ class EarnRepository {
   // Listed by the content endpoints above (`source: STANDALONE`); opened and
   // submitted through their own endpoints, with no media and no view step.
 
-  /// `GET /mobile/quizzes/{id}`.
+  /// `GET /mobile/quizzes/{id}` — `404` once the quiz is taken off the
+  /// list.
   Future<QuizDetails> quiz(String id) async {
     final data = await _api.get('/mobile/quizzes/$id');
     return QuizDetails.fromJson((data as Map).cast<String, dynamic>());
@@ -203,13 +209,17 @@ class EarnRepository {
           for (final entry in answers.entries)
             {'questionId': entry.key, 'optionId': entry.value},
         ],
+        // The same install id as `/ad-views/start`, for the reward's risk
+        // checks (API changes 2026-11-12 §1).
+        'deviceId': _device.id,
       },
       idempotencyKey: Ids.newId(),
     );
     return QuizResult.fromJson((data as Map).cast<String, dynamic>());
   }
 
-  /// `GET /mobile/surveys/{id}`.
+  /// `GET /mobile/surveys/{id}` — `409 SURVEY_NOT_STARTED` / `SURVEY_CLOSED`
+  /// when it is outside its dates or used up (no slot is taken then).
   Future<SurveyDetails> survey(String id) async {
     final data = await _api.get('/mobile/surveys/$id');
     return SurveyDetails.fromJson((data as Map).cast<String, dynamic>());
@@ -228,14 +238,22 @@ class EarnRepository {
       _api.post('/mobile/surveys/$id/discard');
 
   /// `POST /mobile/surveys/{id}/submit`.
-  Future<void> submitSurvey({
+  Future<SurveySubmitResult> submitSurvey({
     required String surveyId,
     required List<SurveyAnswer> answers,
-  }) => _api.post(
-    '/mobile/surveys/$surveyId/submit',
-    data: {'answers': answers.map((a) => a.toJson()).toList()},
-    idempotencyKey: Ids.newId(),
-  );
+  }) async {
+    final data = await _api.post(
+      '/mobile/surveys/$surveyId/submit',
+      data: {
+        'answers': answers.map((a) => a.toJson()).toList(),
+        'deviceId': _device.id,
+      },
+      idempotencyKey: Ids.newId(),
+    );
+    return SurveySubmitResult.fromJson(
+      data is Map ? data.cast<String, dynamic>() : const {},
+    );
+  }
 
   // ------------------------------------------------------------------- stats
 

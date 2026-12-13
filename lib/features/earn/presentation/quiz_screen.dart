@@ -4,12 +4,15 @@ import 'package:go_router/go_router.dart';
 
 import '../../../app/theme/app_colors.dart';
 import '../../../core/constants/app_assets.dart';
+import '../../../core/error/app_exception.dart';
 import '../../../core/error/failure.dart';
 import '../../../core/services/snackbar_service.dart';
 import '../../../core/ui/app_button.dart';
 import '../data/earn_models.dart';
 import '../data/earn_repository.dart';
 import 'earn_providers.dart';
+import '../../auth/presentation/phone_verification.dart';
+import 'onboarding_redirect.dart';
 import 'widgets/earn_popup.dart';
 import 'widgets/preparing_view.dart';
 import 'widgets/question_scaffold.dart';
@@ -36,6 +39,17 @@ class _QuizScreenState extends ConsumerState<QuizScreen> {
   bool _confirmingExit = false;
   QuizResult? _result;
 
+  /// Set once the screen has handed the user back to the Uparjon tab.
+  bool _redirected = false;
+
+  /// `ONBOARDING_REQUIRED`: this quiz is closed to the user until the
+  /// onboarding cards are done.
+  void _redirectForOnboarding() {
+    if (_redirected) return;
+    _redirected = true;
+    returnToEarnTab(context, ref);
+  }
+
   Future<void> _submit(QuizDetails quiz) async {
     setState(() => _submitting = true);
     try {
@@ -44,10 +58,27 @@ class _QuizScreenState extends ConsumerState<QuizScreen> {
           .submitQuiz(quizId: quiz.id, answers: _answers);
       if (!mounted) return;
       setState(() => _result = result);
+      // A follow-up card may have opened because of this one.
       invalidateEarnFeeds(ref);
     } catch (error) {
       if (!mounted) return;
-      SnackbarService.showFailure(Failure.from(error));
+      if (isOnboardingRequired(error)) {
+        _redirectForOnboarding();
+        return;
+      }
+      if (isPhoneNotVerified(error)) {
+        // Verified there, the user taps Submit again: the answers are kept.
+        await openPhoneVerification(context);
+        return;
+      }
+      final failure = Failure.from(error);
+      // Closed, full, ended or done already: it cannot succeed on a retry,
+      // so the card should leave the lists.
+      if (ApiErrorCodes.itemGone.contains(failure.code) ||
+          failure.code == ApiErrorCodes.quizAlreadyCompleted) {
+        invalidateEarnFeeds(ref);
+      }
+      SnackbarService.showFailure(failure);
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -62,6 +93,34 @@ class _QuizScreenState extends ConsumerState<QuizScreen> {
       return;
     }
     setState(() => _confirmingExit = true);
+  }
+
+  /// Why the quiz did not open. A quiz taken off the list answers
+  /// `404`;
+  /// the lists behind are refreshed so its card goes too.
+  String _loadErrorText(Object error) {
+    final failure = Failure.from(error);
+    if (failure.code == ApiErrorCodes.notFound) {
+      _dropCard();
+      return 'This quiz is no longer available.';
+    }
+    if (ApiErrorCodes.itemGone.contains(failure.code)) {
+      _dropCard();
+      return failure.message;
+    }
+    return failure is UnknownFailure
+        ? 'Could not load this quiz.'
+        : failure.message;
+  }
+
+  bool _cardDropped = false;
+
+  void _dropCard() {
+    if (_cardDropped) return;
+    _cardDropped = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) invalidateEarnFeeds(ref);
+    });
   }
 
   @override
@@ -102,18 +161,24 @@ class _QuizScreenState extends ConsumerState<QuizScreen> {
                 subtitle: 'Please wait a moment',
                 illustration: AppAssets.illustrationLoadingQuiz,
               ),
-              error: (error, _) => Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text(
-                    error is Failure
-                        ? error.message
-                        : 'Could not load this quiz.',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: AppColors.slate),
+              error: (error, _) {
+                if (isOnboardingRequired(error)) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _redirectForOnboarding();
+                  });
+                  return const SizedBox.shrink();
+                }
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      _loadErrorText(error),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.slate),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
               data: (quiz) {
                 if (quiz.questions.isEmpty) {
                   return const Center(
@@ -195,10 +260,13 @@ class _ResultPopup extends StatelessWidget {
           ? AppAssets.illustrationSuccess
           : AppAssets.illustrationNotRewarded,
       title: result.passed ? 'Success' : 'Not rewarded',
-      message: result.passed
-          ? 'You have successfully completed the quiz. Your reward will be '
-                'added to your wallet'
-          : "You scored $score. You didn't earn the reward this time.",
+      message: !result.passed
+          ? "You scored $score. You didn't earn the reward this time."
+          : result.rewardHeld
+          ? 'You have successfully completed the quiz. Your reward is under '
+                'review and shows as pending in your wallet'
+          : 'You have successfully completed the quiz. Your reward will be '
+                'added to your wallet',
       actionLabel: 'Continue',
       onAction: onDone,
       onClose: onDone,

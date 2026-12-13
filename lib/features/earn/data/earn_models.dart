@@ -155,7 +155,9 @@ class ContentItem {
   /// Null means the campaign has no end date.
   final DateTime? campaignEndAt;
 
-  /// The advertiser's link, opened through `POST /ad-views/{id}/click`.
+  /// The advertiser's landing page, when one is set. Open the link that
+  /// `POST /ad-views/{id}/click` returns instead: it carries the click id
+  /// the advertiser attributes the visit by (2026-12-03-f).
   final String? destinationUrl;
 
   bool get isCompleted => progress == ContentProgress.completed;
@@ -395,15 +397,25 @@ enum AdViewStatus {
 /// A view just opened by `POST /ad-views/start`, when playback begins. The
 /// server measures watch time from here.
 class AdViewSession {
-  const AdViewSession({required this.adViewId, this.startedAt});
+  const AdViewSession({
+    required this.adViewId,
+    this.startedAt,
+    this.requiredSeconds,
+  });
 
   /// Every later step of the flow — complete, answers, click — takes it.
   final String adViewId;
   final DateTime? startedAt;
 
+  /// How long the view must play before `/complete` is accepted: 80% of the
+  /// ad's length, never under 5 seconds, also for stills that declare 0
+  /// (API changes 2026-12-04-e §1). Null from older servers.
+  final int? requiredSeconds;
+
   factory AdViewSession.fromJson(Map<String, dynamic> json) => AdViewSession(
     adViewId: (json['adViewId'] ?? json['id'])?.toString() ?? '',
     startedAt: ServerTime.parse(json['startedAt']),
+    requiredSeconds: (json['requiredSeconds'] as num?)?.toInt(),
   );
 }
 
@@ -464,6 +476,7 @@ class CampaignCard {
     this.contentTypeLabel,
     this.rewardAmount,
     this.estimatedSeconds,
+    this.itemCount,
     this.status,
     this.endAt,
   });
@@ -474,8 +487,13 @@ class CampaignCard {
 
   /// "Quiz", "Video", "Survey" … (`contentTypeLabel`).
   final String? contentTypeLabel;
+
+  /// The whole campaign: "earn up to" and "takes about" (API changes
+  /// 2026-11-27 §1). The card's own `rewardAmount` / `durationSeconds` are
+  /// the first item's only; they are the fallback for older servers.
   final num? rewardAmount;
   final int? estimatedSeconds;
+  final int? itemCount;
 
   /// `ACTIVE`, or `COMPLETED` once this user has finished it. Completed
   /// campaigns stay in the list as history.
@@ -493,10 +511,14 @@ class CampaignCard {
         (json['thumbnailUrl'] ?? json['thumbnail'] ?? json['bannerUrl'])
             as String?,
     contentTypeLabel: json['contentTypeLabel'] as String?,
-    rewardAmount: json['rewardAmount'] as num?,
+    rewardAmount: (json['totalRewardAmount'] ?? json['rewardAmount']) as num?,
     estimatedSeconds:
-        ((json['estimatedSeconds'] ?? json['durationSeconds']) as num?)
+        ((json['totalDurationSeconds'] ??
+                    json['estimatedSeconds'] ??
+                    json['durationSeconds'])
+                as num?)
             ?.toInt(),
+    itemCount: (json['itemCount'] as num?)?.toInt(),
     status: json['status'] as String?,
     endAt: ServerTime.parse(json['endAt']),
   );
@@ -568,12 +590,16 @@ class QuizResult {
     required this.totalQuestions,
     required this.passed,
     this.reward,
+    this.rewardHeld = false,
   });
 
   final int score;
   final int totalQuestions;
   final bool passed;
   final num? reward;
+
+  /// The reward is in the pending balance, waiting for review.
+  final bool rewardHeld;
 
   factory QuizResult.fromJson(Map<String, dynamic> json) => QuizResult(
     score: (json['score'] as num?)?.toInt() ?? 0,
@@ -582,7 +608,26 @@ class QuizResult {
     // `rewardAmount` per the spec (§10.1.3); the server still sends the
     // older `reward` too.
     reward: (json['rewardAmount'] ?? json['reward']) as num?,
+    rewardHeld: json['rewardHeld'] as bool? ?? false,
   );
+}
+
+/// What a standalone survey submit returned
+/// (`POST /mobile/surveys/{id}/submit`).
+class SurveySubmitResult {
+  const SurveySubmitResult({this.rewardAmount, this.rewardHeld = false});
+
+  final num? rewardAmount;
+
+  /// The reward is in the pending balance, waiting for review — the
+  /// onboarding surveys always are, until the last one is submitted.
+  final bool rewardHeld;
+
+  factory SurveySubmitResult.fromJson(Map<String, dynamic> json) =>
+      SurveySubmitResult(
+        rewardAmount: json['rewardAmount'] as num?,
+        rewardHeld: json['rewardHeld'] as bool? ?? false,
+      );
 }
 
 enum SurveyQuestionType {
@@ -644,7 +689,9 @@ class SurveyQuestion {
   final bool isRequired;
   final List<SurveyOption> options;
 
-  /// Bounds for a RATING question; the server defaults them to 1–5.
+  /// Bounds for a RATING question; the server defaults them to 1–5. On a
+  /// MULTIPLE_CHOICE question they are the fewest and most options to pick
+  /// (see [minPicks], [maxPicks]).
   final int? minVal;
   final int? maxVal;
 
@@ -667,6 +714,34 @@ class SurveyQuestion {
 
   bool get hasImage =>
       (mediaUrl?.isNotEmpty ?? false) && isImageMedia(mediaType, mediaUrl);
+
+  bool get _isMulti => type == SurveyQuestionType.multipleChoice;
+
+  /// Fewest options a multiple-choice answer needs; one when unset.
+  int get minPicks => _isMulti ? (minVal ?? 1) : 1;
+
+  /// Most options a multiple-choice answer may have; null when unlimited.
+  int? get maxPicks => _isMulti ? maxVal : null;
+
+  /// "Pick 2", "Pick up to 3", or "Select all that apply." — null for
+  /// anything but multiple choice.
+  String? get pickHint {
+    if (!_isMulti) return null;
+    final max = maxPicks;
+    if (max == null) return 'Select all that apply.';
+    return max == minVal ? 'Pick $max' : 'Pick up to $max';
+  }
+
+  /// [answer] is enough to submit: something was given and, for multiple
+  /// choice, the pick count is within [minPicks]..[maxPicks]. The server
+  /// refuses other counts with a 400.
+  bool isAnswered(SurveyAnswer? answer) {
+    if (answer == null || !answer.hasValue) return false;
+    if (!_isMulti) return true;
+    final picks = answer.optionIds?.length ?? 0;
+    final max = maxPicks;
+    return picks >= minPicks && (max == null || picks <= max);
+  }
 
   factory SurveyQuestion.fromJson(Map<String, dynamic> json) => SurveyQuestion(
     id: json['id']?.toString() ?? '',
@@ -768,23 +843,57 @@ class SurveyAnswer {
   };
 }
 
+/// What earned a reward (`RewardHistoryItem.type`, API changes 2026-11-30-c
+/// and 2026-12-02 §3).
+enum RewardSource {
+  campaign,
+  quiz,
+  survey,
+
+  /// The onboarding surveys and quiz: pending until onboarding is finished.
+  onboarding,
+  unknown;
+
+  static RewardSource parse(String? raw) => switch (raw?.toUpperCase()) {
+    'CAMPAIGN' => campaign,
+    'QUIZ' => quiz,
+    'SURVEY' => survey,
+    'ONBOARDING' => onboarding,
+    _ => unknown,
+  };
+}
+
 /// A completed task's reward (`RewardHistoryItem`,
 /// `GET /mobile/rewards/history`): `PENDING` while it is held for review,
-/// then `APPROVED` and credited, or `REJECTED`.
+/// then `APPROVED` and credited, `REJECTED`, or `EXPIRED` when nobody
+/// decided it in time.
 class RewardHistoryItem {
   const RewardHistoryItem({
     required this.rewardId,
     required this.campaignName,
     required this.status,
+    this.source = RewardSource.unknown,
     this.rewardAmount,
     this.rewardedAt,
+    this.statusReason,
+    this.expiresAt,
   });
 
   final String rewardId;
+
+  /// The campaign's name, or the quiz or survey title for a standalone one.
   final String campaignName;
   final String status;
+  final RewardSource source;
   final num? rewardAmount;
   final DateTime? rewardedAt;
+
+  /// Why it is pending, rejected or expired, in words the user can read.
+  /// Null once approved.
+  final String? statusReason;
+
+  /// While pending: the reward is taken back if it is not decided by then.
+  final DateTime? expiresAt;
 
   /// Held for review — not a failure, and not in the balance yet.
   bool get isPending => status.toUpperCase() == 'PENDING';
@@ -792,13 +901,19 @@ class RewardHistoryItem {
   /// Turned down after review; never paid.
   bool get isRejected => status.toUpperCase() == 'REJECTED';
 
+  /// Held for review and not decided in time; never paid.
+  bool get isExpired => status.toUpperCase() == 'EXPIRED';
+
   factory RewardHistoryItem.fromJson(Map<String, dynamic> json) =>
       RewardHistoryItem(
         rewardId: (json['rewardId'] ?? json['id'])?.toString() ?? '',
         campaignName: (json['campaignName'] ?? json['title'] ?? '').toString(),
         status: json['status'] as String? ?? '',
+        source: RewardSource.parse(json['type'] as String?),
         rewardAmount: (json['rewardAmount'] ?? json['amount']) as num?,
         rewardedAt: ServerTime.parse(json['rewardedAt'] ?? json['createdAt']),
+        statusReason: json['statusReason'] as String?,
+        expiresAt: ServerTime.parse(json['expiresAt']),
       );
 }
 

@@ -22,6 +22,13 @@ abstract final class Routes {
   static const String otp = 'otp';
   static const String otpPath = '/otp';
 
+  /// Confirms the phone with the sign-up code. Takes an optional `contact`
+  /// (the phone; read from the profile when missing) and `send=1` to text a
+  /// fresh code on opening. Pops `true` once verified; opened with nothing
+  /// to pop back to, it goes home instead.
+  static const String verifyPhone = 'verify-phone';
+  static const String verifyPhonePath = '/verify-phone';
+
   /// Takes `otp` and `contact` query parameters.
   static const String resetPassword = 'reset-password';
   static const String resetPasswordPath = '/reset-password';

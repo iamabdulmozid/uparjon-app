@@ -64,28 +64,34 @@ abstract final class Formatters {
     return hours > 0 ? '${_two(hours)}:$minutes:$seconds' : '$minutes:$seconds';
   }
 
+  static const _months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
   /// "11 Jul 26 | 10:10 am" — activity rows, in the device's time zone.
   static String activityTime(DateTime value) {
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
     final local = value.toLocal();
     final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
     final meridiem = local.hour < 12 ? 'am' : 'pm';
-    return '${_two(local.day)} ${months[local.month - 1]} '
-        '${_two(local.year % 100)} | ${_two(hour)}:${_two(local.minute)} '
-        '$meridiem';
+    return '${day(local)} | ${_two(hour)}:${_two(local.minute)} $meridiem';
+  }
+
+  /// "11 Jul 26", in the device's time zone.
+  static String day(DateTime value) {
+    final local = value.toLocal();
+    return '${_two(local.day)} ${_months[local.month - 1]} '
+        '${_two(local.year % 100)}';
   }
 
   static String _two(int value) => value.toString().padLeft(2, '0');

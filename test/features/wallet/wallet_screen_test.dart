@@ -184,4 +184,32 @@ void main() {
     // The ledger has its own provider, so it still rendered.
     expect(find.text('Video Ad'), findsOneWidget);
   });
+
+  testWidgets('says what is in a withdrawal, spend-only, or owed', (
+    tester,
+  ) async {
+    await openWallet(
+      tester,
+      walletApi(
+        overviewReply: ok({
+          ...walletOverview(available: 100),
+          'withdrawableBalance': 70,
+          'nonWithdrawableBalance': 30,
+          'lockedBalance': 50,
+          'owedAmount': 12,
+        }),
+      ),
+    );
+
+    expect(find.text('In withdrawal: ৳50.00'), findsOneWidget);
+    expect(find.textContaining('৳30.00 can be spent in the app'), findsOneWidget);
+    expect(find.textContaining('You owe ৳12.00'), findsOneWidget);
+  });
+
+  testWidgets('shows no notes when nothing is held back', (tester) async {
+    await openWallet(tester, walletApi(available: 100));
+
+    expect(find.textContaining('In withdrawal'), findsNothing);
+    expect(find.textContaining('You owe'), findsNothing);
+  });
 }

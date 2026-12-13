@@ -54,6 +54,10 @@ class TransactionTile extends StatelessWidget {
       WalletActivityKind.withdrawal => 'Paid out from your wallet',
       WalletActivityKind.cashback => 'Cashback for your purchase',
       WalletActivityKind.cashbackReversal => 'Taken back after a refund',
+      WalletActivityKind.bonusReversal => 'Bonus taken back after a refund',
+      WalletActivityKind.bnplRepayment => 'Paid towards a BNPL order',
+      WalletActivityKind.chargeback => 'Top-up reversed by the provider',
+      WalletActivityKind.recovery => 'Recovery of money owed',
       WalletActivityKind.other =>
         t.description.isEmpty ? 'Added to your wallet' : t.description,
     };
@@ -91,6 +95,26 @@ class TransactionTile extends StatelessWidget {
       label: 'Cashback',
       icon: AppAssets.iconWallet,
       tint: AppColors.greenTint,
+    ),
+    WalletActivityKind.bonusReversal => (
+      label: 'Bonus taken back',
+      icon: AppAssets.iconWallet,
+      tint: AppColors.amberTint,
+    ),
+    WalletActivityKind.bnplRepayment => (
+      label: 'BNPL repayment',
+      icon: AppAssets.iconUpload,
+      tint: AppColors.blueTint,
+    ),
+    WalletActivityKind.chargeback => (
+      label: 'Top-up charged back',
+      icon: AppAssets.iconUpload,
+      tint: AppColors.blueTint,
+    ),
+    WalletActivityKind.recovery => (
+      label: 'Recovery of money owed',
+      icon: AppAssets.iconUpload,
+      tint: AppColors.blueTint,
     ),
     WalletActivityKind.other => (
       label: 'Reward',

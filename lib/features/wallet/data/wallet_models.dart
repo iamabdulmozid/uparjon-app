@@ -21,9 +21,14 @@ class WalletOverview {
     required this.totalWithdrawn,
     required this.pendingRewards,
     required this.completedRewards,
+    this.withdrawableBalance,
+    this.nonWithdrawableBalance = 0,
+    this.lockedBalance = 0,
+    this.owedAmount = 0,
   });
 
-  /// What the user can withdraw right now.
+  /// Everything in the wallet that can be used now. Part of it may be
+  /// spend-only — see [withdrawableBalance].
   final num availableBalance;
 
   /// Earned but still held by fraud validation.
@@ -32,6 +37,24 @@ class WalletOverview {
   final num totalWithdrawn;
   final int pendingRewards;
   final int completedRewards;
+
+  /// The part of [availableBalance] that can be withdrawn: earnings. Money
+  /// that came in (top-ups, refunds, shop cashback) is spend-only
+  /// ([nonWithdrawableBalance]) — API changes 2026-11-28 §1. Null from older
+  /// servers, where all of it was withdrawable.
+  final num? withdrawableBalance;
+  final num nonWithdrawableBalance;
+
+  /// In withdrawals not paid yet; not part of [availableBalance]
+  /// (2026-11-30-c §3).
+  final num lockedBalance;
+
+  /// Owed to the platform after a refunded order or a charged-back top-up;
+  /// withdrawals are blocked while it is above 0 (2026-11-30-d §2).
+  final num owedAmount;
+
+  /// The most a withdrawal can be.
+  num get withdrawable => withdrawableBalance ?? availableBalance;
 
   static const empty = WalletOverview(
     availableBalance: 0,
@@ -51,7 +74,32 @@ class WalletOverview {
     totalWithdrawn: json['totalWithdrawn'] as num? ?? 0,
     pendingRewards: (json['pendingRewards'] as num?)?.toInt() ?? 0,
     completedRewards: (json['completedRewards'] as num?)?.toInt() ?? 0,
+    withdrawableBalance: json['withdrawableBalance'] as num?,
+    nonWithdrawableBalance: json['nonWithdrawableBalance'] as num? ?? 0,
+    lockedBalance: json['lockedBalance'] as num? ?? 0,
+    owedAmount: json['owedAmount'] as num? ?? 0,
   );
+}
+
+/// Which way a transaction moved money (`flow`, API changes 2026-11-30 §9
+/// and 2026-12-03-e §2).
+enum MoneyFlow {
+  /// Into the wallet.
+  moneyIn,
+
+  /// Out of the wallet.
+  moneyOut,
+
+  /// Pending or locked: set aside, not spendable.
+  held,
+  unknown;
+
+  static MoneyFlow parse(String? raw) => switch (raw?.toUpperCase()) {
+    'IN' => moneyIn,
+    'OUT' => moneyOut,
+    'HELD' => held,
+    _ => unknown,
+  };
 }
 
 /// One ledger row (`GET /mobile/wallet/transactions`).
@@ -66,13 +114,16 @@ class WalletTransaction {
     required this.amount,
     required this.status,
     required this.description,
+    this.flow = MoneyFlow.unknown,
     this.createdAt,
   });
 
   final String id;
 
   /// `REWARD`, `REWARD_PENDING`, `REWARD_APPROVED`, `BONUS`, `WITHDRAWAL`,
-  /// `ADMIN_ADJUSTMENT`, `CAMPAIGN_CASHBACK`, `CAMPAIGN_CASHBACK_REVERSAL`.
+  /// `ADMIN_ADJUSTMENT`, `CAMPAIGN_CASHBACK`, `CAMPAIGN_CASHBACK_REVERSAL`,
+  /// `INCENTIVE_REVERSAL`, `BNPL_REPAYMENT`, `CHARGEBACK`,
+  /// `RECEIVABLE_RECOVERY`.
   final String type;
 
   /// Signed: withdrawals arrive negative.
@@ -81,9 +132,18 @@ class WalletTransaction {
   /// `COMPLETED`, `PENDING`, `FAILED`.
   final String status;
   final String description;
+
+  /// Null-safe: [MoneyFlow.unknown] from servers that do not send it.
+  final MoneyFlow flow;
   final DateTime? createdAt;
 
-  bool get isDebit => amount < 0;
+  /// Money that left the wallet: by `flow` when the server sends it, else
+  /// by the amount's sign.
+  bool get isDebit => switch (flow) {
+    MoneyFlow.moneyOut => true,
+    MoneyFlow.moneyIn || MoneyFlow.held => false,
+    MoneyFlow.unknown => amount < 0,
+  };
   bool get isPending => status.toUpperCase() == 'PENDING';
   bool get isFailed => status.toUpperCase() == 'FAILED';
 
@@ -104,6 +164,14 @@ class WalletTransaction {
         return WalletActivityKind.cashback;
       case 'CAMPAIGN_CASHBACK_REVERSAL':
         return WalletActivityKind.cashbackReversal;
+      case 'INCENTIVE_REVERSAL':
+        return WalletActivityKind.bonusReversal;
+      case 'BNPL_REPAYMENT':
+        return WalletActivityKind.bnplRepayment;
+      case 'CHARGEBACK':
+        return WalletActivityKind.chargeback;
+      case 'RECEIVABLE_RECOVERY':
+        return WalletActivityKind.recovery;
     }
     final text = description.toLowerCase();
     if (text.contains('survey')) return WalletActivityKind.survey;
@@ -120,6 +188,7 @@ class WalletTransaction {
         amount: json['amount'] as num? ?? 0,
         status: json['status'] as String? ?? '',
         description: json['description'] as String? ?? '',
+        flow: MoneyFlow.parse(json['flow'] as String?),
         createdAt: ServerTime.parse(json['createdAt']),
       );
 }
@@ -137,6 +206,19 @@ enum WalletActivityKind {
 
   /// Cashback taken back after the order was refunded.
   cashbackReversal,
+
+  /// An incentive bonus paid on top of a cashback, taken back after the
+  /// order was refunded.
+  bonusReversal,
+
+  /// A buy-now-pay-later instalment paid from the wallet.
+  bnplRepayment,
+
+  /// A top-up the payment provider charged back after it was spent.
+  chargeback,
+
+  /// Money owed to the platform, recovered from new money in the wallet.
+  recovery,
   other,
 }
 

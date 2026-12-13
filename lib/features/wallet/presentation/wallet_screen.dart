@@ -64,6 +64,10 @@ class WalletScreen extends ConsumerWidget {
                 onRetry: () => ref.invalidate(walletOverviewProvider),
               ),
             ],
+            if (overview.value case final o? when _BalanceNotes.any(o)) ...[
+              const SizedBox(height: 12),
+              _BalanceNotes(overview: o),
+            ],
             const SizedBox(height: 20),
             _StatRow(overview: overview.value),
             const SizedBox(height: 24),
@@ -122,6 +126,61 @@ class WalletScreen extends ConsumerWidget {
 
   static String _messageOf(Object error, String fallback) =>
       error is Failure ? error.message : fallback;
+}
+
+/// The parts of the balance that are not plain withdrawable money: what is
+/// on its way out in a withdrawal, what is owed after a refund or a
+/// charged-back top-up, and what can only be spent in the app.
+class _BalanceNotes extends StatelessWidget {
+  const _BalanceNotes({required this.overview});
+
+  final WalletOverview overview;
+
+  static bool any(WalletOverview o) =>
+      o.lockedBalance > 0 || o.owedAmount > 0 || o.nonWithdrawableBalance > 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final o = overview;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: AppColors.amberTint,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 6,
+        children: [
+          if (o.lockedBalance > 0)
+            _note('In withdrawal: ${Formatters.takaGrouped(o.lockedBalance)}'),
+          if (o.nonWithdrawableBalance > 0)
+            _note(
+              '${Formatters.takaGrouped(o.nonWithdrawableBalance)} can be '
+              'spent in the app but not withdrawn',
+            ),
+          if (o.owedAmount > 0)
+            _note(
+              'You owe ${Formatters.takaGrouped(o.owedAmount)} from a refunded '
+              'order or reversed top-up. New earnings pay it back first; '
+              'withdrawals wait until then.',
+              color: AppColors.dangerText,
+            ),
+        ],
+      ),
+    );
+  }
+
+  static Widget _note(String text, {Color color = AppColors.charcoal}) => Text(
+    text,
+    style: TextStyle(
+      fontSize: 13,
+      height: 1.35,
+      fontWeight: FontWeight.w500,
+      color: color,
+    ),
+  );
 }
 
 /// Lifetime earned against total withdrawn — what the balance is made of.

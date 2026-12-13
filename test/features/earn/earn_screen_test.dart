@@ -104,8 +104,8 @@ void main() {
       expect(find.text('Recent Activity'), findsOneWidget);
       expect(find.text('Regal Furniture'), findsOneWidget);
       expect(find.text('+ ৳10.00'), findsOneWidget);
-      // The API's zone-less timestamps are Dhaka time, shown in local time.
-      final local = DateTime.utc(2026, 7, 11, 4, 10).toLocal();
+      // The API's zone-less timestamps are UTC, shown in local time.
+      final local = DateTime.utc(2026, 7, 11, 10, 10).toLocal();
       expect(find.text(Formatters.activityTime(local)), findsOneWidget);
     });
 

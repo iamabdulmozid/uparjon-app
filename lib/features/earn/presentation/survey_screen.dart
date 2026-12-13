@@ -13,6 +13,8 @@ import '../../../core/ui/app_button.dart';
 import '../data/earn_models.dart';
 import '../data/earn_repository.dart';
 import 'earn_providers.dart';
+import '../../auth/presentation/phone_verification.dart';
+import 'onboarding_redirect.dart';
 import 'widgets/earn_popup.dart';
 import 'widgets/preparing_view.dart';
 import 'widgets/answer_input.dart';
@@ -41,6 +43,12 @@ class _SurveyScreenState extends ConsumerState<SurveyScreen> {
   int _index = 0;
   bool _submitting = false;
   bool _submitted = false;
+
+  /// The reward went to the pending balance for review.
+  bool _rewardHeld = false;
+
+  /// Set once the screen has handed the user back to the Uparjon tab.
+  bool _redirected = false;
   bool _slotReleased = false;
 
   /// The "Finish Now" confirmation is on screen.
@@ -98,12 +106,22 @@ class _SurveyScreenState extends ConsumerState<SurveyScreen> {
   }
 
   bool _isAnswered(SurveyQuestion question) =>
-      _answers[question.id]?.hasValue ?? false;
+      question.isAnswered(_answers[question.id]);
+
+  /// `ONBOARDING_REQUIRED`: this survey is closed to the user until the
+  /// onboarding cards are done.
+  void _redirectForOnboarding() {
+    if (_redirected) return;
+    _redirected = true;
+    _heartbeat?.cancel();
+    unawaited(_releaseSlot());
+    returnToEarnTab(context, ref);
+  }
 
   Future<void> _submit(SurveyDetails survey) async {
     setState(() => _submitting = true);
     try {
-      await _repo.submitSurvey(
+      final result = await _repo.submitSurvey(
         surveyId: survey.id,
         answers: _answers.values.toList(),
       );
@@ -111,19 +129,62 @@ class _SurveyScreenState extends ConsumerState<SurveyScreen> {
       _heartbeat?.cancel();
       setState(() {
         _submitted = true;
+        _rewardHeld = result.rewardHeld;
         _submitting = false;
       });
+      // A follow-up survey may have opened because of this one.
       invalidateEarnFeeds(ref);
     } catch (error) {
       if (!mounted) return;
       setState(() => _submitting = false);
+      if (isOnboardingRequired(error)) {
+        _redirectForOnboarding();
+        return;
+      }
+      if (isPhoneNotVerified(error)) {
+        // Verified there, the user taps Submit again: the answers are kept.
+        await openPhoneVerification(context);
+        return;
+      }
       final failure = Failure.from(error);
-      // A survey the server has already paid out can never succeed on retry,
-      // so refresh the feeds — it should drop off the list rather than invite
-      // the user to fill it in again.
-      if (failure.code == ApiErrorCodes.illegalState) invalidateEarnFeeds(ref);
+      // A survey already paid out, closed, or full can never succeed on
+      // retry, so refresh the feeds — it should drop off the list rather
+      // than invite the user to fill it in again.
+      if (failure.code == ApiErrorCodes.illegalState ||
+          failure.code == ApiErrorCodes.duplicateParticipation ||
+          ApiErrorCodes.itemGone.contains(failure.code)) {
+        invalidateEarnFeeds(ref);
+      }
       SnackbarService.showFailure(failure);
     }
+  }
+
+  /// Why the survey did not open. A survey taken off the list answers
+  /// `404`, and one outside its dates or used up `409 SURVEY_NOT_STARTED` / `SURVEY_CLOSED`;
+  /// the lists behind are refreshed so its card goes too.
+  String _loadErrorText(Object error) {
+    final failure = Failure.from(error);
+    if (failure.code == ApiErrorCodes.notFound) {
+      _dropCard();
+      return 'This survey is no longer available.';
+    }
+    if (ApiErrorCodes.itemGone.contains(failure.code)) {
+      _dropCard();
+      return failure.message;
+    }
+    return failure is UnknownFailure
+        ? 'Could not load this survey.'
+        : failure.message;
+  }
+
+  bool _cardDropped = false;
+
+  void _dropCard() {
+    if (_cardDropped) return;
+    _cardDropped = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) invalidateEarnFeeds(ref);
+    });
   }
 
   @override
@@ -165,18 +226,24 @@ class _SurveyScreenState extends ConsumerState<SurveyScreen> {
                 subtitle: 'Please wait a moment',
                 illustration: AppAssets.illustrationLoadingSurvey,
               ),
-              error: (error, _) => Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text(
-                    error is Failure
-                        ? error.message
-                        : 'Could not load this survey.',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: AppColors.slate),
+              error: (error, _) {
+                if (isOnboardingRequired(error)) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _redirectForOnboarding();
+                  });
+                  return const SizedBox.shrink();
+                }
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      _loadErrorText(error),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.slate),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
               data: (survey) {
                 if (survey.questions.isEmpty) {
                   return const Center(
@@ -197,13 +264,14 @@ class _SurveyScreenState extends ConsumerState<SurveyScreen> {
                   total: survey.questions.length,
                   questionNumber: _index + 1,
                   questionText: question.text,
-                  questionHint:
-                      question.type == SurveyQuestionType.multipleChoice
-                      ? 'Select all that apply.'
-                      : null,
+                  questionHint: question.pickHint,
                   canGoBack: _index > 0,
-                  // Optional questions can be skipped; required ones cannot.
-                  canGoNext: answered || !question.isRequired,
+                  // Optional questions can be skipped, but not half answered:
+                  // too few picks is refused just like a missing answer.
+                  canGoNext:
+                      answered ||
+                      (!question.isRequired &&
+                          !(_answers[question.id]?.hasValue ?? false)),
                   isLast: isLast,
                   busy: _submitting,
                   onBack: () => setState(() => _index--),
@@ -226,9 +294,12 @@ class _SurveyScreenState extends ConsumerState<SurveyScreen> {
               EarnPopup(
                 illustration: AppAssets.illustrationSuccess,
                 title: 'Success',
-                message:
-                    'You have successfully completed the survey. Your reward '
-                    'will be added to your wallet',
+                message: _rewardHeld
+                    ? 'You have successfully completed the survey. Your '
+                          'reward is under review and shows as pending in '
+                          'your wallet'
+                    : 'You have successfully completed the survey. Your '
+                          'reward will be added to your wallet',
                 actionLabel: 'Continue',
                 onAction: () => context.pop(),
                 onClose: () => context.pop(),

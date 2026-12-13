@@ -61,6 +61,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             OtpScreen(emailOrPhone: state.uri.queryParameters['contact'] ?? ''),
       ),
       GoRoute(
+        path: Routes.verifyPhonePath,
+        name: Routes.verifyPhone,
+        builder: (context, state) => OtpScreen(
+          emailOrPhone: state.uri.queryParameters['contact'] ?? '',
+          purpose: OtpPurpose.phoneVerification,
+          sendOnOpen: state.uri.queryParameters['send'] == '1',
+        ),
+      ),
+      GoRoute(
         path: Routes.resetPasswordPath,
         name: Routes.resetPassword,
         builder: (context, state) =>
@@ -113,7 +122,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
       final signedIn = auth.value != null;
       final path = state.matchedLocation;
-      const guarded = [Routes.homePath, '/earn'];
+      const guarded = [Routes.homePath, '/earn', Routes.verifyPhonePath];
       if (!signedIn && guarded.any(path.startsWith)) {
         return Routes.loginPath;
       }

@@ -165,4 +165,77 @@ void main() {
       expect(failure.message, 'This action is not available right now.');
     });
   });
+
+  group('Failure.from — coded 4xx refusals (API changes 2026-11-29 on)', () {
+    Failure refusal(int status, String code, [String? message]) => Failure.from(
+      AppException(
+        status == 403
+            ? AppExceptionKind.unauthorized
+            : AppExceptionKind.badRequest,
+        errorCode: code,
+        message: message,
+        statusCode: status,
+      ),
+    );
+
+    test('a view completed too soon can be completed again', () {
+      final failure = refusal(422, ApiErrorCodes.watchTimeTooShort);
+      expect(failure, isA<BusinessFailure>());
+      expect((failure as BusinessFailure).retryable, isTrue);
+    });
+
+    test('an ended view is final for that view', () {
+      final failure = refusal(409, ApiErrorCodes.adViewEnded);
+      expect(failure, isA<BusinessFailure>());
+      expect((failure as BusinessFailure).retryable, isFalse);
+    });
+
+    test("today's limit is not worth retrying, other 429s are", () {
+      final daily = refusal(429, ApiErrorCodes.dailyLimitReached);
+      expect((daily as BusinessFailure).retryable, isFalse);
+      expect(daily.message, contains('tomorrow'));
+
+      final burst = Failure.from(
+        const AppException(AppExceptionKind.badRequest, statusCode: 429),
+      );
+      expect(burst, isA<BusinessFailure>());
+      expect((burst as BusinessFailure).retryable, isTrue);
+    });
+
+    test('a 403 about the account is not a sign-in problem', () {
+      for (final code in [
+        ApiErrorCodes.phoneNotVerified,
+        ApiErrorCodes.accountUnderReview,
+        ApiErrorCodes.ownCampaign,
+      ]) {
+        final failure = refusal(403, code, 'Server says why');
+        expect(failure, isA<BusinessFailure>(), reason: code);
+        expect(failure.code, code);
+      }
+      expect(
+        refusal(
+          403,
+          ApiErrorCodes.accountUnderReview,
+          'Server says why',
+        ).message,
+        'Server says why.',
+      );
+    });
+
+    test("an unknown 409 shows the server's message", () {
+      final failure = refusal(
+        409,
+        ApiErrorCodes.quizClosed,
+        'This quiz has ended.',
+      );
+      expect(failure, isA<BusinessFailure>());
+      expect(failure.message, 'This quiz has ended.');
+      expect(ApiErrorCodes.itemGone, contains(failure.code));
+    });
+
+    test('a 400 stays a validation problem', () {
+      final failure = refusal(400, 'INVALID_SORT', 'Unknown sort field');
+      expect(failure, isA<ValidationFailure>());
+    });
+  });
 }
